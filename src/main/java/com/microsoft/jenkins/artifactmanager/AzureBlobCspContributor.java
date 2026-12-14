@@ -8,6 +8,7 @@ import hudson.ExtensionList;
 import hudson.XmlFile;
 import hudson.model.Saveable;
 import hudson.model.listeners.SaveableListener;
+import java.util.concurrent.atomic.AtomicLong;
 import jenkins.model.ArtifactManagerConfiguration;
 import jenkins.security.csp.AvatarContributor;
 import jenkins.security.csp.Contributor;
@@ -25,11 +26,14 @@ import org.kohsuke.accmod.restrictions.NoExternalUse;
  * origin to be allowed by the Content-Security-Policy.</p>
  *
  * <p>The origin is resolved from the Jenkins-level storage credential and cached until those credentials are
- * saved, as {@link #apply(CspBuilder)} runs for every page.</p>
+ * saved, as {@link #apply(CspBuilder)} runs for every page. Each save starts a new generation, and an origin
+ * resolved in an earlier generation is never used, even when its request publishes it after the save.</p>
  */
 @Extension
 @Restricted(NoExternalUse.class)
 public class AzureBlobCspContributor implements Contributor {
+
+    private final AtomicLong generation = new AtomicLong();
 
     private volatile Resolved resolved;
 
@@ -56,9 +60,10 @@ public class AzureBlobCspContributor implements Contributor {
         if (credentialId == null || credentialId.isBlank()) {
             return null;
         }
+        long now = generation.get();
         Resolved current = resolved;
-        if (current == null || !current.credentialId.equals(credentialId)) {
-            current = new Resolved(credentialId, resolve(credentialId));
+        if (current == null || current.generation != now || !current.credentialId.equals(credentialId)) {
+            current = new Resolved(now, credentialId, resolve(credentialId));
             resolved = current;
         }
         return current.origin;
@@ -79,7 +84,7 @@ public class AzureBlobCspContributor implements Contributor {
         return AvatarContributor.extractDomainFromUrl(credential.getBlobEndpointURL());
     }
 
-    private record Resolved(String credentialId, @CheckForNull String origin) {
+    private record Resolved(long generation, String credentialId, @CheckForNull String origin) {
     }
 
     /**
@@ -91,7 +96,7 @@ public class AzureBlobCspContributor implements Contributor {
         @Override
         public void onChange(Saveable o, XmlFile file) {
             if (o instanceof SystemCredentialsProvider) {
-                ExtensionList.lookupSingleton(AzureBlobCspContributor.class).resolved = null;
+                ExtensionList.lookupSingleton(AzureBlobCspContributor.class).generation.incrementAndGet();
             }
         }
     }
